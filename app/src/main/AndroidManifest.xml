@@ -120,6 +120,42 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Beauty Parlor Queue -->
+        <activity
+            android:name=".BeautyQueueActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Beauty Parlor Staff -->
+        <activity
+            android:name=".BeautyStaffActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Supermarket Queue -->
+        <activity
+            android:name=".SupermarketQueueActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Supermarket Staff -->
+        <activity
+            android:name=".SupermarketStaffActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Airport Queue -->
+        <activity
+            android:name=".AirportQueueActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Airport Staff -->
+        <activity
+            android:name=".AirportStaffActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
     </application>
 
 </manifest>

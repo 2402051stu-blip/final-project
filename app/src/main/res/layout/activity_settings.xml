@@ -42,12 +42,14 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="14sp" />
 
-            <Switch
+            <com.google.android.material.materialswitch.MaterialSwitch
                 android:id="@+id/switchNotifications"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Queue notifications" />
+                android:minHeight="48dp"
+                android:text="Queue notifications"
+                android:textColor="@color/text_primary" />
         </LinearLayout>
 
         <LinearLayout
@@ -70,17 +72,19 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Your current SmartQueue theme is the purple light theme."
+                android:text="Switch between the SmartQueue light and dark themes."
                 android:textColor="@color/text_secondary"
                 android:textSize="14sp" />
 
-            <Switch
+            <com.google.android.material.materialswitch.MaterialSwitch
                 android:id="@+id/switchDarkMode"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:enabled="false"
-                android:text="Dark mode (coming later)" />
+                android:minHeight="48dp"
+                android:enabled="true"
+                android:text="Dark mode"
+                android:textColor="@color/text_primary" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

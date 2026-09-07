@@ -17,8 +17,10 @@
         <com.google.android.material.appbar.MaterialToolbar
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
-            android:layout_height="?attr/actionBarSize"
-            android:background="@color/primary"
+            android:layout_height="wrap_content"
+            android:minHeight="?attr/actionBarSize"
+            android:background="@color/primary_dark"
+            android:elevation="6dp"
             app:title="SmartQueue"
             app:titleTextColor="@color/white">
 
@@ -35,6 +37,11 @@
                 app:tint="@color/white" />
 
         </com.google.android.material.appbar.MaterialToolbar>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:background="@color/divider" />
 
         <ScrollView
             android:layout_width="match_parent"
@@ -122,10 +129,10 @@
                         android:layout_width="match_parent"
                         android:layout_height="62dp"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_secondary_button"
+                        android:background="@drawable/bg_purple_button"
                         android:text="💇  Beauty Parlor"
                         android:textAllCaps="false"
-                        android:textColor="@color/primary_dark"
+                        android:textColor="@color/white"
                         android:textSize="17sp"
                         android:textStyle="bold" />
 
@@ -134,10 +141,10 @@
                         android:layout_width="match_parent"
                         android:layout_height="62dp"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_secondary_button"
+                        android:background="@drawable/bg_purple_button"
                         android:text="🦷  Dental Clinic"
                         android:textAllCaps="false"
-                        android:textColor="@color/primary_dark"
+                        android:textColor="@color/white"
                         android:textSize="17sp"
                         android:textStyle="bold" />
 
@@ -146,10 +153,10 @@
                         android:layout_width="match_parent"
                         android:layout_height="62dp"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_secondary_button"
+                        android:background="@drawable/bg_purple_button"
                         android:text="🛒  Supermarket"
                         android:textAllCaps="false"
-                        android:textColor="@color/primary_dark"
+                        android:textColor="@color/white"
                         android:textSize="17sp"
                         android:textStyle="bold" />
 
@@ -158,10 +165,10 @@
                         android:layout_width="match_parent"
                         android:layout_height="62dp"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_secondary_button"
+                        android:background="@drawable/bg_purple_button"
                         android:text="✈  Airport"
                         android:textAllCaps="false"
-                        android:textColor="@color/primary_dark"
+                        android:textColor="@color/white"
                         android:textSize="17sp"
                         android:textStyle="bold" />
 
@@ -185,17 +192,6 @@
                         android:textColor="@color/white"
                         android:textSize="16sp"
                         android:textStyle="bold" />
-
-                    <Button
-                        android:id="@+id/btnLogout"
-                        android:layout_width="match_parent"
-                        android:layout_height="56dp"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_secondary_button"
-                        android:text="Logout"
-                        android:textAllCaps="false"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="16sp" />
 
                 </LinearLayout>
             </LinearLayout>

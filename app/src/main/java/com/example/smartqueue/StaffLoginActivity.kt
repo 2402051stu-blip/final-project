@@ -91,7 +91,10 @@ class StaffLoginActivity : AppCompatActivity() {
 
                             val destination = when (queueId) {
                                 "RESTAURANT" -> RestaurantStaffActivity::class.java
+                                "BEAUTY_PARLOR" -> BeautyStaffActivity::class.java
                                 "DENTAL_CLINIC" -> DentalStaffActivity::class.java
+                                "SUPERMARKET" -> SupermarketStaffActivity::class.java
+                                "AIRPORT" -> AirportStaffActivity::class.java
                                 else -> null
                             }
 

@@ -23,7 +23,7 @@ class QueueActivity : AppCompatActivity() {
 
         // Get selected service
         val serviceName =
-            intent.getStringExtra("SERVICE_NAME") ?: "Service"
+            intent.getStringExtra("SERVICE_NAME") ?: "Restaurant"
 
         // Find views
         val tvServiceName =

@@ -1,10 +1,18 @@
 package com.example.smartqueue
 
+import android.view.View
 import android.os.Bundle
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 
@@ -22,14 +30,24 @@ class MyQueueActivity : AppCompatActivity() {
     private var activeQueueId: String? = null
     private var activeTicketId: String? = null
 
+    private var activeTicketsList = mutableListOf<DocumentSnapshot>()
+    private lateinit var spinnerQueues: Spinner
+    private lateinit var spinnerAdapter: ArrayAdapter<String>
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_my_queue)
+
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { v, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
+            insets
+        }
 
         auth = FirebaseAuth.getInstance()
         db = FirebaseFirestore.getInstance()
 
-        val tvService = findViewById<TextView>(R.id.tvRestaurantName)
         val tvYourToken = findViewById<TextView>(R.id.tvYourToken)
         val tvNowServing = findViewById<TextView>(R.id.tvNowServing)
         val tvPeopleAhead = findViewById<TextView>(R.id.tvPeopleAhead)
@@ -37,10 +55,15 @@ class MyQueueActivity : AppCompatActivity() {
         val tvQueueStatus = findViewById<TextView>(R.id.tvQueueStatus)
         val tvMessage = findViewById<TextView>(R.id.tvMessage)
         val btnCancelQueue = findViewById<Button>(R.id.btnCancelQueue)
+        spinnerQueues = findViewById(R.id.spinnerQueues)
+
+        spinnerAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, mutableListOf())
+        spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinnerQueues.adapter = spinnerAdapter
 
         val currentUser = auth.currentUser
         if (currentUser == null) {
-            showNoQueue(tvService, tvYourToken, tvNowServing, tvPeopleAhead, tvEstimatedWait, tvQueueStatus, tvMessage, btnCancelQueue)
+            showNoQueue(tvYourToken, tvNowServing, tvPeopleAhead, tvEstimatedWait, tvQueueStatus, tvMessage, btnCancelQueue)
             return
         }
 
@@ -54,66 +77,104 @@ class MyQueueActivity : AppCompatActivity() {
                     return@addSnapshotListener
                 }
 
-                val activeTickets = snapshot?.documents.orEmpty()
+                activeTicketsList = snapshot?.documents.orEmpty()
                     .filter { doc ->
                         doc.getString("status") in setOf("WAITING", "CALLED", "SERVING")
                     }
                     .sortedByDescending { it.getLong("joinedAt") ?: 0L }
+                    .toMutableList()
 
-                if (activeTickets.isEmpty()) {
+                if (activeTicketsList.isEmpty()) {
                     activeQueueId = null
                     activeTicketId = null
                     queueListener?.remove()
                     queueListener = null
-                    showNoQueue(tvService, tvYourToken, tvNowServing, tvPeopleAhead, tvEstimatedWait, tvQueueStatus, tvMessage, btnCancelQueue)
+                    spinnerQueues.visibility = View.GONE
+                    spinnerAdapter.clear()
+                    showNoQueue(tvYourToken, tvNowServing, tvPeopleAhead, tvEstimatedWait, tvQueueStatus, tvMessage, btnCancelQueue)
                     return@addSnapshotListener
                 }
 
-                val ticket = activeTickets.first()
-                activeTicketId = ticket.id
-                activeQueueId = ticket.getString("queueId")
+                spinnerQueues.visibility = View.VISIBLE
+                val queueNames = activeTicketsList.map { it.getString("service") ?: "Unknown Queue" }
+                spinnerAdapter.clear()
+                spinnerAdapter.addAll(queueNames)
+                spinnerAdapter.notifyDataSetChanged()
 
-                val service = ticket.getString("service") ?: "Queue"
-                val token = ticket.getString("tokenNumber") ?: "Q00"
-                val prefix = token.takeWhile { !it.isDigit() }.ifBlank { prefixFor(activeQueueId) }
-                myTokenValue = ticket.getLong("tokenNumberValue") ?: 0L
-                tvService.text = "$service Queue"
-                tvYourToken.text = token
-
-                when (ticket.getString("status")) {
-                    "WAITING" -> {
-                        tvQueueStatus.text = "Waiting in Queue"
-                        tvQueueStatus.setTextColor(getColor(R.color.queue_waiting))
-                        tvMessage.text = "Please wait for your token to be called."
-                        btnCancelQueue.isEnabled = true
-                    }
-                    "CALLED" -> {
-                        tvQueueStatus.text = "Your Token Has Been Called!"
-                        tvQueueStatus.setTextColor(getColor(R.color.queue_serving))
-                        tvMessage.text = "Your token has been called. Please proceed to the counter."
-                        btnCancelQueue.isEnabled = false
-                    }
-                    "SERVING" -> {
-                        tvQueueStatus.text = "You Are Being Served"
-                        tvQueueStatus.setTextColor(getColor(R.color.queue_serving))
-                        tvMessage.text = "Your service is currently in progress."
-                        btnCancelQueue.isEnabled = false
-                    }
+                // Show the most recently joined active queue automatically or the selected one
+                val selectedIndex = if (activeTicketId != null) {
+                    val index = activeTicketsList.indexOfFirst { it.id == activeTicketId }
+                    if (index != -1) index else 0
+                } else {
+                    0
                 }
-
-                btnCancelQueue.setOnClickListener {
-                    if (ticket.getString("status") == "WAITING") {
-                        cancelTicket(ticket.id, tvMessage, btnCancelQueue)
-                    }
-                }
-
-                listenToActiveQueue(tvService, tvNowServing, tvPeopleAhead, tvEstimatedWait)
-                updateQueuePosition(tvPeopleAhead, tvEstimatedWait)
+                
+                spinnerQueues.setSelection(selectedIndex)
+                updateTicketDisplay(activeTicketsList[selectedIndex], tvYourToken, tvNowServing, tvPeopleAhead, tvEstimatedWait, tvQueueStatus, tvMessage, btnCancelQueue)
             }
+
+        spinnerQueues.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position < activeTicketsList.size) {
+                    val ticket = activeTicketsList[position]
+                    if (ticket.id != activeTicketId) {
+                        updateTicketDisplay(ticket, tvYourToken, tvNowServing, tvPeopleAhead, tvEstimatedWait, tvQueueStatus, tvMessage, btnCancelQueue)
+                    }
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+    }
+
+    private fun updateTicketDisplay(
+        ticket: DocumentSnapshot,
+        tvYourToken: TextView,
+        tvNowServing: TextView,
+        tvPeopleAhead: TextView,
+        tvEstimatedWait: TextView,
+        tvQueueStatus: TextView,
+        tvMessage: TextView,
+        btnCancelQueue: Button
+    ) {
+        activeTicketId = ticket.id
+        activeQueueId = ticket.getString("queueId")
+
+        val token = ticket.getString("tokenNumber") ?: "Q00"
+        myTokenValue = ticket.getLong("tokenNumberValue") ?: 0L
+        tvYourToken.text = token
+
+        when (ticket.getString("status")) {
+            "WAITING" -> {
+                tvQueueStatus.text = "Waiting in Queue"
+                tvQueueStatus.setTextColor(getColor(R.color.queue_waiting))
+                tvMessage.text = "Please wait for your token to be called."
+                btnCancelQueue.isEnabled = true
+            }
+            "CALLED" -> {
+                tvQueueStatus.text = "Your Token Has Been Called!"
+                tvQueueStatus.setTextColor(getColor(R.color.queue_serving))
+                tvMessage.text = "Your token has been called. Please proceed to the counter."
+                btnCancelQueue.isEnabled = false
+            }
+            "SERVING" -> {
+                tvQueueStatus.text = "You Are Being Served"
+                tvQueueStatus.setTextColor(getColor(R.color.queue_serving))
+                tvMessage.text = "Your service is currently in progress."
+                btnCancelQueue.isEnabled = false
+            }
+        }
+
+        btnCancelQueue.setOnClickListener {
+            if (ticket.getString("status") == "WAITING") {
+                cancelTicket(ticket.id, tvMessage, btnCancelQueue)
+            }
+        }
+
+        listenToActiveQueue(tvNowServing, tvPeopleAhead, tvEstimatedWait)
+        updateQueuePosition(tvPeopleAhead, tvEstimatedWait)
     }
 
     private fun listenToActiveQueue(
-        tvService: TextView,
         tvNowServing: TextView,
         tvPeopleAhead: TextView,
         tvEstimatedWait: TextView
@@ -126,9 +187,7 @@ class MyQueueActivity : AppCompatActivity() {
                 if (error != null) return@addSnapshotListener
                 currentServingValue = document?.getLong("currentlyServing") ?: 0L
                 serviceTime = document?.getLong("estimatedServiceTime") ?: 5L
-                val service = document?.getString("service") ?: tvService.text.toString().removeSuffix(" Queue")
                 val prefix = prefixFor(queueId)
-                tvService.text = "$service Queue"
                 tvNowServing.text = if (currentServingValue > 0) "$prefix${String.format("%02d", currentServingValue)}" else "${prefix}00"
                 updateQueuePosition(tvPeopleAhead, tvEstimatedWait)
             }
@@ -160,7 +219,6 @@ class MyQueueActivity : AppCompatActivity() {
     }
 
     private fun showNoQueue(
-        tvService: TextView,
         tvYourToken: TextView,
         tvNowServing: TextView,
         tvPeopleAhead: TextView,
@@ -169,7 +227,6 @@ class MyQueueActivity : AppCompatActivity() {
         tvMessage: TextView,
         btnCancelQueue: Button
     ) {
-        tvService.text = "My Queue"
         tvYourToken.text = "--"
         tvNowServing.text = "--"
         tvPeopleAhead.text = "0"

@@ -27,7 +27,9 @@ class ProfileActivity : AppCompatActivity() {
         val emailView = findViewById<TextView>(R.id.tvProfileEmail)
         val logoutButton = findViewById<Button>(R.id.btnProfileLogout)
 
-        nameView.text = user.displayName?.takeIf { it.isNotBlank() } ?: "SmartQueue User"
+        nameView.text = user.displayName?.takeIf { it.isNotBlank() } 
+            ?: user.email?.substringBefore('@')?.replaceFirstChar { it.uppercase() }
+            ?: "SmartQueue User"
         emailView.text = user.email ?: "No email available"
 
         logoutButton.setOnClickListener {
