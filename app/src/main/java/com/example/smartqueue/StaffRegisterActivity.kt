@@ -87,95 +87,69 @@ class StaffRegisterActivity : AppCompatActivity() {
         password: String,
         register: Button
     ) {
-        db.collection("staffInvites").document(code).get()
-            .addOnSuccessListener { inviteDoc ->
-                if (!inviteDoc.exists()) {
-                    resetRegister(register, "Invitation code not found.")
-                    return@addOnSuccessListener
+        register.text = "Creating account..."
+        auth.createUserWithEmailAndPassword(email, password)
+            .addOnCompleteListener(this) { createTask ->
+                if (!createTask.isSuccessful) {
+                    resetRegister(register, "Registration failed: ${createTask.exception?.message}")
+                    return@addOnCompleteListener
+                }
+                val uid = auth.currentUser?.uid
+                if (uid == null) {
+                    resetRegister(register, "Unable to create staff account.")
+                    return@addOnCompleteListener
                 }
 
-                val invitedEmail = inviteDoc.getString("email")?.trim()?.lowercase()
-                val status = inviteDoc.getString("status")
-                val enabled = inviteDoc.getBoolean("enabled") ?: false
-                val queueId = inviteDoc.getString("queueId")
-
-                if (queueId.isNullOrBlank() || queueId !in VALID_QUEUE_IDS) {
-                    resetRegister(register, "This invitation has an invalid section assignment.")
-                    return@addOnSuccessListener
-                }
-
-                if (invitedEmail != email || status != "INVITED" || !enabled) {
-                    resetRegister(register, "This invitation is invalid, already used, or disabled.")
-                    return@addOnSuccessListener
-                }
-
-                register.text = "Creating account..."
-
-                auth.createUserWithEmailAndPassword(email, password)
-                    .addOnCompleteListener(this) { task ->
-                        if (!task.isSuccessful) {
-                            resetRegister(register, "Registration failed: ${task.exception?.message}")
-                            return@addOnCompleteListener
-                        }
-
-                        val uid = auth.currentUser?.uid
-                        if (uid == null) {
-                            resetRegister(register, "Unable to create staff account.")
-                            return@addOnCompleteListener
-                        }
-
-                        val staffData = hashMapOf(
-                            "uid" to uid,
-                            "name" to name,
-                            "email" to email,
-                            "role" to "staff",
-                            "queueId" to queueId,
-                            "enabled" to true,
-                            "status" to "ACTIVE",
-                            "inviteCode" to code,
-                            "createdBy" to (inviteDoc.getString("createdBy") ?: ""),
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
-
-                        db.collection("staff").document(uid).set(staffData)
-                            .addOnSuccessListener {
-                                inviteDoc.reference.update(
-                                    mapOf(
-                                        "status" to "CLAIMED",
-                                        "claimedBy" to uid,
-                                        "claimedAt" to FieldValue.serverTimestamp()
-                                    )
-                                )
-                                    .addOnSuccessListener {
-                                        auth.signOut()
-                                        Toast.makeText(
-                                            this,
-                                            "Staff account created. You can now use Staff Login.",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                        finish()
-                                    }
-                                    .addOnFailureListener { error ->
-                                        // Leave the account/profile intact so the admin can
-                                        // see the problem rather than silently losing access.
-                                        resetRegister(
-                                            register,
-                                            "Account created, but invitation could not be finalized: ${error.message}"
-                                        )
-                                    }
-                            }
-                            .addOnFailureListener { error ->
-                                auth.currentUser?.delete()
-                                resetRegister(
-                                    register,
-                                    "Could not save staff profile: ${error.message}"
-                                )
-                            }
+                val inviteRef = db.collection("staffInvites").document(code)
+                inviteRef.get().addOnSuccessListener { invite ->
+                    val queueId = invite.getString("queueId") ?: ""
+                    val invitedEmail = invite.getString("email")?.trim()?.lowercase()
+                    val expiry = invite.getTimestamp("expiresAt")?.toDate()?.time
+                    if (!invite.exists() || queueId !in VALID_QUEUE_IDS || invitedEmail != email ||
+                        invite.getString("status") != "INVITED" || invite.getBoolean("enabled") != true ||
+                        (expiry != null && expiry <= System.currentTimeMillis())) {
+                        discardCreatedAccount(register, "Invitation is invalid, expired, or already claimed.")
+                        return@addOnSuccessListener
                     }
+
+                    val staffRef = db.collection("staff").document(uid)
+                    val staffData = mapOf(
+                        "uid" to uid, "name" to name, "email" to email, "role" to "staff",
+                        "queueId" to queueId, "enabled" to true, "status" to "ACTIVE",
+                        "inviteCode" to code, "createdBy" to (invite.getString("createdBy") ?: ""),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                    db.runTransaction { tx ->
+                        val liveInvite = tx.get(inviteRef)
+                        val liveExpiry = liveInvite.getTimestamp("expiresAt")?.toDate()?.time
+                        if (!liveInvite.exists() || liveInvite.getString("email")?.trim()?.lowercase() != email ||
+                            liveInvite.getString("status") != "INVITED" || liveInvite.getBoolean("enabled") != true ||
+                            (liveExpiry != null && liveExpiry <= System.currentTimeMillis()) ||
+                            liveInvite.getString("queueId") != queueId) {
+                            throw IllegalStateException("Invitation is no longer valid or has already been claimed.")
+                        }
+                        tx.set(staffRef, staffData)
+                        tx.update(inviteRef, mapOf(
+                            "status" to "CLAIMED", "claimedBy" to uid,
+                            "claimedAt" to FieldValue.serverTimestamp()
+                        ))
+                        Unit
+                    }.addOnSuccessListener {
+                        auth.signOut()
+                        Toast.makeText(this, "Staff account created. You can now use Staff Login.", Toast.LENGTH_LONG).show()
+                        finish()
+                    }.addOnFailureListener { error ->
+                        discardCreatedAccount(register, "Could not claim invitation: ${error.message}")
+                    }
+                }.addOnFailureListener { error ->
+                    discardCreatedAccount(register, "Could not verify invitation: ${error.message}")
+                }
             }
-            .addOnFailureListener { error ->
-                resetRegister(register, "Could not verify invitation: ${error.message}")
-            }
+    }
+
+    private fun discardCreatedAccount(button: Button, message: String) {
+        auth.currentUser?.delete()?.addOnCompleteListener { resetRegister(button, message) }
+            ?: resetRegister(button, message)
     }
 
     private fun resetRegister(button: Button, message: String) {

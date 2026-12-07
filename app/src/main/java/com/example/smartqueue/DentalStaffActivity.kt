@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import com.google.firebase.auth.FirebaseAuth
 import androidx.appcompat.app.AppCompatActivity
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -15,6 +16,7 @@ class DentalStaffActivity : AppCompatActivity() {
     private val prefix = "D"
 
     private var currentTicketId: String? = null
+    private var assignedStaffVerified = false
 
     private lateinit var tvNowServing: TextView
     private lateinit var tvPeopleWaiting: TextView
@@ -41,18 +43,40 @@ class DentalStaffActivity : AppCompatActivity() {
         btnComplete.isEnabled = false
         btnSkip.isEnabled = false
 
-        listenToQueue()
+        btnCallNext.isEnabled = false
+        verifyStaffAssignment()
 
         btnCallNext.setOnClickListener { callNext() }
         btnComplete.setOnClickListener { finishCurrent("COMPLETED", "Customer completed.") }
         btnSkip.setOnClickListener { finishCurrent("SKIPPED", "Customer skipped.") }
     }
 
+    private fun verifyStaffAssignment() {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+        if (uid == null) {
+            tvStaffMessage.text = "Sign in with your assigned staff account."
+            return
+        }
+        db.collection("staff").document(uid).get()
+            .addOnSuccessListener { staff ->
+                assignedStaffVerified = staff.exists() && staff.getBoolean("enabled") == true &&
+                    staff.getString("status") == "ACTIVE" && staff.getString("role")?.lowercase() == "staff" &&
+                    staff.getString("queueId") == queueId
+                if (assignedStaffVerified) listenToQueue()
+                else tvStaffMessage.text = "This account is not active for the Dental queue."
+            }
+            .addOnFailureListener { tvStaffMessage.text = "Could not verify staff assignment." }
+    }
+
     private fun listenToQueue() {
         db.collection("queues").document(queueId)
             .addSnapshotListener { snapshot, _ ->
                 val number = snapshot?.getLong("currentlyServing") ?: 0L
+                currentTicketId = snapshot?.getString("currentTicketId")
                 tvNowServing.text = if (number > 0) "$prefix${String.format("%02d", number)}" else "D00"
+                btnCallNext.isEnabled = assignedStaffVerified && number == 0L
+                if (number > 0L && currentTicketId == null) restoreCurrentTicket(number)
+                else updateActionButtons(number)
             }
 
         db.collection("tickets")
@@ -64,6 +88,7 @@ class DentalStaffActivity : AppCompatActivity() {
     }
 
     private fun callNext() {
+        if (!assignedStaffVerified) return
         tvStaffMessage.text = "Finding next customer..."
 
         db.collection("tickets")
@@ -88,18 +113,7 @@ class DentalStaffActivity : AppCompatActivity() {
                 val ticketRef = db.collection("tickets").document(ticketId)
                 val queueRef = db.collection("queues").document(queueId)
 
-                db.runTransaction { transaction ->
-                    transaction.update(ticketRef, "status", "SERVING")
-                    transaction.set(
-                        queueRef,
-                        hashMapOf(
-                            "service" to "Dental Clinic",
-                            "currentlyServing" to value
-                        ),
-                        SetOptions.merge()
-                    )
-                    null
-                }.addOnSuccessListener {
+                StaffQueueRepository(db).callNext(queueId, ticketId).addOnSuccessListener {
                     currentTicketId = ticketId
                     tvNowServing.text = token
                     tvCurrentCustomer.text = "Customer: $userId"
@@ -117,7 +131,23 @@ class DentalStaffActivity : AppCompatActivity() {
             }
     }
 
+    private fun restoreCurrentTicket(tokenValue: Long) {
+        db.collection("tickets").whereEqualTo("queueId", queueId)
+            .whereEqualTo("status", "SERVING").whereEqualTo("tokenNumberValue", tokenValue)
+            .limit(1).get().addOnSuccessListener { result ->
+                currentTicketId = result.documents.firstOrNull()?.id
+                updateActionButtons(tokenValue)
+            }.addOnFailureListener { tvStaffMessage.text = "Could not restore the active ticket." }
+    }
+
+    private fun updateActionButtons(servingValue: Long) {
+        btnCallNext.isEnabled = assignedStaffVerified && servingValue == 0L
+        btnComplete.isEnabled = currentTicketId != null
+        btnSkip.isEnabled = currentTicketId != null
+    }
+
     private fun finishCurrent(status: String, message: String) {
+        if (!assignedStaffVerified) return
         val ticketId = currentTicketId
         if (ticketId == null) {
             Toast.makeText(this, "No active customer.", Toast.LENGTH_SHORT).show()
@@ -127,15 +157,7 @@ class DentalStaffActivity : AppCompatActivity() {
         val ticketRef = db.collection("tickets").document(ticketId)
         val queueRef = db.collection("queues").document(queueId)
 
-        db.runTransaction { transaction ->
-            transaction.update(ticketRef, "status", status)
-            transaction.set(
-                queueRef,
-                hashMapOf("currentlyServing" to 0L),
-                SetOptions.merge()
-            )
-            null
-        }.addOnSuccessListener {
+        StaffQueueRepository(db).finish(queueId, ticketId, status).addOnSuccessListener {
             currentTicketId = null
             tvNowServing.text = "D00"
             tvCurrentCustomer.text = "No customer"
@@ -149,3 +171,5 @@ class DentalStaffActivity : AppCompatActivity() {
         }
     }
 }
+
+

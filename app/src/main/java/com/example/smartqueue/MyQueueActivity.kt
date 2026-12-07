@@ -8,6 +8,8 @@ import android.widget.Button
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
+import com.google.firebase.firestore.FieldValue
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,12 +25,14 @@ class MyQueueActivity : AppCompatActivity() {
 
     private var ticketListener: ListenerRegistration? = null
     private var queueListener: ListenerRegistration? = null
+    private var positionListener: ListenerRegistration? = null
 
     private var myTokenValue = 0L
     private var currentServingValue = 0L
     private var serviceTime = 5L
     private var activeQueueId: String? = null
     private var activeTicketId: String? = null
+    private var entrySchemaReady = false
 
     private var activeTicketsList = mutableListOf<DocumentSnapshot>()
     private lateinit var spinnerQueues: Spinner
@@ -147,18 +151,21 @@ class MyQueueActivity : AppCompatActivity() {
             "WAITING" -> {
                 tvQueueStatus.text = "Waiting in Queue"
                 tvQueueStatus.setTextColor(getColor(R.color.queue_waiting))
+                tvQueueStatus.setBackgroundResource(R.drawable.bg_status_waiting)
                 tvMessage.text = "Please wait for your token to be called."
                 btnCancelQueue.isEnabled = true
             }
             "CALLED" -> {
                 tvQueueStatus.text = "Your Token Has Been Called!"
-                tvQueueStatus.setTextColor(getColor(R.color.queue_serving))
+                tvQueueStatus.setTextColor(getColor(R.color.queue_called))
+                tvQueueStatus.setBackgroundResource(R.drawable.bg_status_called)
                 tvMessage.text = "Your token has been called. Please proceed to the counter."
                 btnCancelQueue.isEnabled = false
             }
             "SERVING" -> {
                 tvQueueStatus.text = "You Are Being Served"
                 tvQueueStatus.setTextColor(getColor(R.color.queue_serving))
+                tvQueueStatus.setBackgroundResource(R.drawable.bg_status_serving)
                 tvMessage.text = "Your service is currently in progress."
                 btnCancelQueue.isEnabled = false
             }
@@ -171,7 +178,7 @@ class MyQueueActivity : AppCompatActivity() {
         }
 
         listenToActiveQueue(tvNowServing, tvPeopleAhead, tvEstimatedWait)
-        updateQueuePosition(tvPeopleAhead, tvEstimatedWait)
+        listenToQueuePosition(tvPeopleAhead, tvEstimatedWait)
     }
 
     private fun listenToActiveQueue(
@@ -187,37 +194,86 @@ class MyQueueActivity : AppCompatActivity() {
                 if (error != null) return@addSnapshotListener
                 currentServingValue = document?.getLong("currentlyServing") ?: 0L
                 serviceTime = document?.getLong("estimatedServiceTime") ?: 5L
+                entrySchemaReady = document?.getLong("entrySchemaVersion") == 1L
                 val prefix = prefixFor(queueId)
                 tvNowServing.text = if (currentServingValue > 0) "$prefix${String.format("%02d", currentServingValue)}" else "${prefix}00"
-                updateQueuePosition(tvPeopleAhead, tvEstimatedWait)
+                listenToQueuePosition(tvPeopleAhead, tvEstimatedWait)
             }
     }
 
-    private fun updateQueuePosition(tvPeopleAhead: TextView, tvEstimatedWait: TextView) {
+    private fun listenToQueuePosition(tvPeopleAhead: TextView, tvEstimatedWait: TextView) {
+        positionListener?.remove()
         val queueId = activeQueueId ?: return
-        val current = currentServingValue
-        val ahead = if (myTokenValue > 0L && current > 0L && myTokenValue > current) {
-            (myTokenValue - current - 1L).coerceAtLeast(0L)
-        } else {
-            0L
+        if (myTokenValue <= 0L) {
+            tvPeopleAhead.text = "--"
+            tvEstimatedWait.text = "Position unavailable"
+            return
         }
-        tvPeopleAhead.text = ahead.toString()
-        tvEstimatedWait.text = "Estimated wait: ${ahead * serviceTime} minutes"
+        if (!entrySchemaReady) {
+            tvPeopleAhead.text = "--"
+            tvEstimatedWait.text = "Position unavailable until queue data is reconciled"
+            return
+        }
+        positionListener = db.collection("queueEntries")
+            .whereEqualTo("queueId", queueId)
+            .whereEqualTo("status", "WAITING")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) {
+                    tvPeopleAhead.text = "--"
+                    tvEstimatedWait.text = "Position unavailable"
+                    return@addSnapshotListener
+                }
+                val ahead = QueueLogic.peopleAhead(snapshot.documents.map {
+                    QueueLogic.WaitingEntry(
+                        tokenValue = it.getLong("tokenNumberValue") ?: Long.MAX_VALUE,
+                        status = it.getString("status") ?: "UNKNOWN"
+                    )
+                }, myTokenValue)
+                tvPeopleAhead.text = ahead.toString()
+                tvEstimatedWait.text = "Estimated wait: ${ahead * serviceTime} minutes"
+            }
     }
-
     private fun cancelTicket(ticketId: String, message: TextView, button: Button) {
-        button.isEnabled = false
-        db.collection("tickets").document(ticketId)
-            .update("status", "CANCELLED")
-            .addOnSuccessListener {
-                message.text = "Your queue entry has been cancelled."
+        AlertDialog.Builder(this)
+            .setTitle("Cancel your queue ticket?")
+            .setMessage("You will lose your place in this queue.")
+            .setNegativeButton("Keep ticket", null)
+            .setPositiveButton("Cancel ticket") { _, _ ->
+                val uid = auth.currentUser?.uid ?: return@setPositiveButton
+                val ticketRef = db.collection("tickets").document(ticketId)
+                button.isEnabled = false
+                db.runTransaction { tx ->
+                    val ticket = tx.get(ticketRef)
+                    if (ticket.getString("userId") != uid ||
+                        !QueueLogic.canTransition(ticket.getString("status"), "CANCELLED", QueueLogic.Actor.CUSTOMER)) {
+                        throw IllegalStateException("This ticket can no longer be cancelled.")
+                    }
+                    val queueId = ticket.getString("queueId") ?: throw IllegalStateException("Queue unavailable.")
+                    val tokenValue = ticket.getLong("tokenNumberValue") ?: 0L
+                    val queueRef = db.collection("queues").document(queueId)
+                    val entryRef = db.collection("queueEntries").document(ticketId)
+                    val membershipRef = db.collection("queueMemberships").document(uid + "_" + queueId)
+                    val queue = tx.get(queueRef)
+                    val entry = tx.get(entryRef)
+                    val membership = tx.get(membershipRef)
+                    tx.update(ticketRef, mapOf("status" to "CANCELLED", "cancelledAt" to FieldValue.serverTimestamp(), "updatedAt" to FieldValue.serverTimestamp()))
+                    if (entry.exists()) tx.update(entryRef, "status", "CANCELLED")
+                    val queueUpdate = mutableMapOf<String, Any>("lastCancelledTicketId" to ticketId)
+                    if (queue.getLong("entrySchemaVersion") == 1L) {
+                        queueUpdate["waitingCount"] = ((queue.getLong("waitingCount") ?: 0L) - 1L).coerceAtLeast(0L)
+                    }
+                    tx.set(queueRef, queueUpdate, com.google.firebase.firestore.SetOptions.merge())
+                    if (membership.getString("ticketId") == ticketId) tx.delete(membershipRef)
+                    tokenValue
+                }.addOnSuccessListener {
+                    message.text = "Your queue ticket has been cancelled."
+                }.addOnFailureListener { error ->
+                    button.isEnabled = true
+                    message.text = error.message ?: "Could not cancel queue. Please try again."
+                }
             }
-            .addOnFailureListener { error ->
-                button.isEnabled = true
-                message.text = "Could not cancel queue.\n${error.message}"
-            }
+            .show()
     }
-
     private fun showNoQueue(
         tvYourToken: TextView,
         tvNowServing: TextView,
@@ -232,6 +288,7 @@ class MyQueueActivity : AppCompatActivity() {
         tvPeopleAhead.text = "0"
         tvEstimatedWait.text = "Estimated wait: 0 minutes"
         tvQueueStatus.text = "No Active Queue"
+        tvQueueStatus.setBackgroundResource(R.drawable.bg_purple_card)
         tvMessage.text = "You have not joined an active queue."
         btnCancelQueue.isEnabled = false
     }
@@ -251,3 +308,6 @@ class MyQueueActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+
+
+

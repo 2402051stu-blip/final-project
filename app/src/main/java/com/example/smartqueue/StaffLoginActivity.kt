@@ -83,7 +83,8 @@ class StaffLoginActivity : AppCompatActivity() {
 
                         val isStaff =
                             document.exists() &&
-                                    (document.getBoolean("enabled") ?: true) &&
+                                    (document.getBoolean("enabled") ?: false) &&
+                                    document.getString("status") == "ACTIVE" &&
                                     document.getString("role")?.lowercase() == "staff"
 
                         if (isStaff) {

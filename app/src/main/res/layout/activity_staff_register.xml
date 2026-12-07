@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -57,19 +57,19 @@
             android:padding="24dp">
 
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Name" android:textColor="@color/text_primary" android:textStyle="bold" />
-            <EditText android:id="@+id/etStaffRegisterName" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="Enter your name" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
+            <EditText style="@style/Widget.SmartQueue.Input" android:id="@+id/etStaffRegisterName" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="Enter your name" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
 
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:text="Staff Email" android:textColor="@color/text_primary" android:textStyle="bold" />
-            <EditText android:id="@+id/etStaffRegisterEmail" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="Use the invited email" android:inputType="textEmailAddress" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
+            <EditText style="@style/Widget.SmartQueue.Input" android:id="@+id/etStaffRegisterEmail" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="Use the invited email" android:inputType="textEmailAddress" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
 
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:text="Invitation Code" android:textColor="@color/text_primary" android:textStyle="bold" />
-            <EditText android:id="@+id/etStaffInviteCode" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="6-digit code" android:inputType="number" android:maxLength="6" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
+            <EditText style="@style/Widget.SmartQueue.Input" android:id="@+id/etStaffInviteCode" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="6-digit code" android:inputType="number" android:maxLength="6" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
 
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:text="Create Password" android:textColor="@color/text_primary" android:textStyle="bold" />
-            <EditText android:id="@+id/etStaffRegisterPassword" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="At least 6 characters" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
+            <EditText style="@style/Widget.SmartQueue.Input" android:id="@+id/etStaffRegisterPassword" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="At least 6 characters" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
 
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:text="Confirm Password" android:textColor="@color/text_primary" android:textStyle="bold" />
-            <EditText android:id="@+id/etStaffRegisterConfirmPassword" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="Repeat password" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
+            <EditText style="@style/Widget.SmartQueue.Input" android:id="@+id/etStaffRegisterConfirmPassword" android:layout_width="match_parent" android:layout_height="54dp" android:layout_marginTop="7dp" android:background="@drawable/bg_input" android:hint="Repeat password" android:inputType="textPassword" android:singleLine="true" android:textColor="@color/text_primary" android:textColorHint="@color/text_secondary" />
 
             <Button android:id="@+id/btnStaffRegister" android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="24dp" android:background="@drawable/bg_purple_button" android:text="Create Staff Account" android:textAllCaps="false" android:textColor="@color/white" android:textSize="17sp" android:textStyle="bold" />
 
@@ -77,3 +77,4 @@
         </LinearLayout>
     </LinearLayout>
 </ScrollView>
+

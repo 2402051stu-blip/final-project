@@ -1,24 +1,23 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#8B5CF6</color>
-    <color name="primary_dark">#5B21B6</color>
-    <color name="primary_light">#A78BFA</color>
-
-    <color name="secondary">#7C3AED</color>
-    <color name="secondary_light">#2E1065</color>
-
+    <color name="primary">#A78BFA</color>
+    <color name="primary_dark">#7657D6</color>
+    <color name="primary_light">#C4B5FD</color>
+    <color name="secondary">#8F78DB</color>
+    <color name="secondary_light">#D6CCF7</color>
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
-
-    <color name="background">#121212</color>
-    <color name="surface">#1E1E1E</color>
-
-    <color name="text_primary">#F3F4F6</color>
-    <color name="text_secondary">#9CA3AF</color>
-
-    <color name="divider">#374151</color>
-
-    <color name="queue_waiting">#FBBF24</color>
-    <color name="queue_serving">#34D399</color>
+    <color name="background">#101116</color>
+    <color name="surface">#191B23</color>
+    <color name="surface_elevated">#20232D</color>
+    <color name="surface_variant">#272A35</color>
+    <color name="text_primary">#F4F2FA</color>
+    <color name="text_secondary">#B0ADBA</color>
+    <color name="text_tertiary">#85818F</color>
+    <color name="divider">#343641</color>
+    <color name="queue_waiting">#F2B84B</color>
+    <color name="queue_called">#BCA6FF</color>
+    <color name="queue_serving">#63D3A5</color>
     <color name="queue_completed">#A78BFA</color>
+    <color name="queue_cancelled">#E98B8B</color>
 </resources>

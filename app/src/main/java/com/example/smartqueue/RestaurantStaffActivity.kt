@@ -38,8 +38,10 @@ class RestaurantStaffActivity : AppCompatActivity() {
 
                 val isStaff =
                     document.exists() &&
-                            (document.getBoolean("enabled") ?: true) &&
-                            document.getString("role")?.lowercase() == "staff"
+                            (document.getBoolean("enabled") ?: false) &&
+                            document.getString("status") == "ACTIVE" &&
+                            document.getString("role")?.lowercase() == "staff" &&
+                            document.getString("queueId") == "RESTAURANT"
 
                 if (!isStaff) {
                     auth.signOut()
@@ -364,33 +366,8 @@ class RestaurantStaffActivity : AppCompatActivity() {
                         "tokenNumber"
                     ) ?: "R00"
 
-                val queueReference =
-                    db.collection("queues")
-                        .document("RESTAURANT")
-
-                db.runTransaction { transaction ->
-
-                    transaction.update(
-                        queueReference,
-                        "currentlyServing",
-                        nextNumber
-                    )
-
-                    transaction.update(
-                        nextTicket.reference,
-                        "status",
-                        "SERVING"
-                    )
-
-                    transaction.update(
-                        nextTicket.reference,
-                        "calledAt",
-                        System.currentTimeMillis()
-                    )
-
-                    null
-
-                }.addOnSuccessListener {
+                StaffQueueRepository(db).callNext("RESTAURANT", nextTicket.id)
+                    .addOnSuccessListener {
 
                     currentTicketId =
                         nextTicket.id
@@ -437,12 +414,7 @@ class RestaurantStaffActivity : AppCompatActivity() {
         completeButton.isEnabled = false
         skipButton.isEnabled = false
 
-        db.collection("tickets")
-            .document(ticketId)
-            .update(
-                "status",
-                "COMPLETED"
-            )
+        StaffQueueRepository(db).finish("RESTAURANT", ticketId, "COMPLETED")
             .addOnSuccessListener {
 
                 messageView.text =
@@ -481,12 +453,7 @@ class RestaurantStaffActivity : AppCompatActivity() {
         completeButton.isEnabled = false
         skipButton.isEnabled = false
 
-        db.collection("tickets")
-            .document(ticketId)
-            .update(
-                "status",
-                "SKIPPED"
-            )
+        StaffQueueRepository(db).finish("RESTAURANT", ticketId, "SKIPPED")
             .addOnSuccessListener {
 
                 messageView.text =

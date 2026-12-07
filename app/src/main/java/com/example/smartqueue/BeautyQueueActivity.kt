@@ -14,6 +14,7 @@ class BeautyQueueActivity : AppCompatActivity() {
     private lateinit var db: FirebaseFirestore
     private var queueListener: ListenerRegistration? = null
     private var waitingListener: ListenerRegistration? = null
+    private var entrySchemaReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,8 +36,8 @@ class BeautyQueueActivity : AppCompatActivity() {
         tvPeopleWaiting.text = "0"
         tvEstimatedWait.text = "Estimated wait: 0 minutes"
 
-        listenToQueue(tvCurrentToken)
-        listenToWaiting(tvPeopleWaiting)
+        listenToQueue(tvCurrentToken, tvPeopleWaiting, tvEstimatedWait)
+        listenToWaiting(tvPeopleWaiting, tvEstimatedWait)
 
         btnJoinQueue.setOnClickListener {
             btnJoinQueue.isEnabled = false
@@ -46,7 +47,7 @@ class BeautyQueueActivity : AppCompatActivity() {
         }
     }
 
-    private fun listenToQueue(tvCurrentToken: TextView) {
+    private fun listenToQueue(tvCurrentToken: TextView, tvPeopleWaiting: TextView, tvEstimatedWait: TextView) {
         queueListener = db.collection("queues")
             .document("BEAUTY_PARLOR")
             .addSnapshotListener { snapshot, error ->
@@ -56,6 +57,11 @@ class BeautyQueueActivity : AppCompatActivity() {
                 }
 
                 val serving = snapshot.getLong("currentlyServing") ?: 0L
+                entrySchemaReady = snapshot.getLong("entrySchemaVersion") == 1L
+                if (!entrySchemaReady) {
+                    tvPeopleWaiting.text = "--"
+                    tvEstimatedWait.text = "Position unavailable until queue data is reconciled"
+                }
                 tvCurrentToken.text = if (serving > 0) {
                     "B${String.format("%02d", serving)}"
                 } else {
@@ -64,98 +70,67 @@ class BeautyQueueActivity : AppCompatActivity() {
             }
     }
 
-    private fun listenToWaiting(tvPeopleWaiting: TextView) {
-        waitingListener = db.collection("tickets")
+    private fun listenToWaiting(tvPeopleWaiting: TextView, tvEstimatedWait: TextView) {
+        waitingListener = db.collection("queueEntries")
             .whereEqualTo("queueId", "BEAUTY_PARLOR")
             .whereEqualTo("status", "WAITING")
             .addSnapshotListener { snapshot, error ->
-                if (error == null) {
+                if (error == null && entrySchemaReady) {
                     tvPeopleWaiting.text = (snapshot?.size() ?: 0).toString()
+                } else {
+                    tvPeopleWaiting.text = "--"
+                    tvEstimatedWait.text = "Position unavailable until queue data is reconciled"
                 }
             }
     }
 
-    private fun joinQueue(
-        serviceName: String,
-        resultText: TextView,
-        button: Button
-    ) {
-        val currentUser = auth.currentUser
-
-        if (currentUser == null) {
-            resultText.text = "You are not logged in.\nPlease login again."
+private fun joinQueue(serviceName: String, resultText: TextView, button: Button) {
+        val userId = auth.currentUser?.uid
+        if (userId == null) {
+            resultText.text = "Please sign in again to join a queue."
             button.isEnabled = true
             button.text = "Join Queue"
             return
         }
-
-        val userId = currentUser.uid
-        val queueId = "BEAUTY_PARLOR"
-        val queueRef = db.collection("queues").document(queueId)
-        val ticketQuery = db.collection("tickets")
+        button.isEnabled = false
+        button.text = "Joining..."
+        resultText.text = "Checking your queue status..."
+        db.collection("tickets")
             .whereEqualTo("userId", userId)
-            .whereEqualTo("queueId", queueId)
-            .whereIn("status", listOf("WAITING", "CALLED", "SERVING"))
-
-        ticketQuery.get().addOnSuccessListener { existing ->
-            if (!existing.isEmpty) {
-                resultText.text = "You are already in the Beauty Parlor queue.\nOpen My Queue to track your token."
-                button.isEnabled = false
-                button.text = "Already Joined"
-                return@addOnSuccessListener
-            }
-
-            db.runTransaction { transaction ->
-                val snapshot = transaction.get(queueRef)
-                val currentNumber = if (snapshot.exists()) {
-                    snapshot.getLong("currentNumber") ?: 0L
-                } else {
-                    0L
+            .whereEqualTo("queueId", "BEAUTY_PARLOR")
+            .whereIn("status", QueueJoinRepository.ACTIVE_STATUSES.toList())
+            .limit(1)
+            .get()
+            .addOnSuccessListener { existing ->
+                if (!existing.isEmpty) {
+                    val token = existing.documents.first().getString("tokenNumber") ?: "active"
+                    resultText.text = "You are already in the Beauty Parlor queue.\nYour token: $token"
+                    button.text = "Already Joined"
+                    return@addOnSuccessListener
                 }
-                val nextNumber = currentNumber + 1
-                transaction.set(
-                    queueRef,
-                    hashMapOf(
-                        "service" to serviceName,
-                        "currentNumber" to nextNumber,
-                        "estimatedServiceTime" to 5L
-                    ),
-                    com.google.firebase.firestore.SetOptions.merge()
-                )
-                nextNumber
-            }.addOnSuccessListener { number ->
-                val tokenNumber = "B${String.format("%02d", number)}"
-                val ticket = hashMapOf(
-                    "userId" to userId,
-                    "service" to serviceName,
-                    "queueId" to queueId,
-                    "tokenNumber" to tokenNumber,
-                    "tokenNumberValue" to number,
-                    "status" to "WAITING",
-                    "joinedAt" to System.currentTimeMillis()
-                )
-
-                db.collection("tickets").add(ticket)
-                    .addOnSuccessListener {
-                        resultText.text = "Queue joined successfully!\n\nYour Token\n$tokenNumber\n\nOpen My Queue to track your place."
-                        button.text = "Queue Joined"
+                resultText.text = "Generating your token..."
+                QueueJoinRepository(db).join(userId, "BEAUTY_PARLOR")
+                    .addOnSuccessListener { outcome ->
+                        if (outcome.alreadyActive) {
+                            resultText.text = "You are already in the Beauty Parlor queue.\nYour token: ${outcome.tokenNumber ?: "active"}"
+                            button.text = "Already Joined"
+                        } else {
+                            resultText.text = "Queue joined successfully!\n\nYour Token\n${outcome.tokenNumber ?: "--"}\nOpen My Queue to track your place."
+                            button.text = "Queue Joined"
+                        }
                         button.isEnabled = false
                     }
                     .addOnFailureListener { error ->
-                        resultText.text = "Ticket could not be saved.\n\nError: ${error.message}"
+                        resultText.text = error.message ?: "Could not join the queue. Please try again."
                         button.isEnabled = true
                         button.text = "Join Queue"
                     }
-            }.addOnFailureListener { error ->
-                resultText.text = "Could not generate token.\n\nError: ${error.message}"
+            }
+            .addOnFailureListener { error ->
+                resultText.text = error.message ?: "Could not check your queue status. Please try again."
                 button.isEnabled = true
                 button.text = "Join Queue"
             }
-        }.addOnFailureListener { error ->
-            resultText.text = "Could not check your queue status.\n\nError: ${error.message}"
-            button.isEnabled = true
-            button.text = "Join Queue"
-        }
     }
 
     override fun onDestroy() {
@@ -164,3 +139,8 @@ class BeautyQueueActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+
+
+
+
+

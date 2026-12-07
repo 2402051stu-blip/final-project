@@ -17,6 +17,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import com.google.firebase.Timestamp
 
 class AdminStaffActivity : AppCompatActivity() {
 
@@ -65,13 +66,14 @@ class AdminStaffActivity : AppCompatActivity() {
         db.collection("admins").document(uid).get()
             .addOnSuccessListener { document ->
                 val allowed = document.exists() &&
-                        (document.getBoolean("enabled") ?: true) &&
+                        (document.getBoolean("enabled") ?: false) &&
                         document.getString("role")?.lowercase() == "admin"
 
                 if (!allowed) {
                     auth.signOut()
                     goToLogin()
                 } else {
+                    loadQueueOverview()
                     loadStaff()
                 }
             }
@@ -79,6 +81,24 @@ class AdminStaffActivity : AppCompatActivity() {
                 auth.signOut()
                 goToLogin()
             }
+    }
+
+    private fun loadQueueOverview() {
+        val overview = findViewById<TextView>(R.id.tvAdminOverview)
+        db.collection("queues").get()
+            .addOnSuccessListener { queues ->
+                db.collection("tickets").whereEqualTo("status", "WAITING").get()
+                    .addOnSuccessListener { waiting ->
+                        db.collection("tickets").whereEqualTo("status", "COMPLETED").get()
+                            .addOnSuccessListener { completed ->
+                                overview.text = "${queues.size()} queues · ${waiting.size()} waiting · " +
+                                    "${completed.size()} completed tickets"
+                            }
+                            .addOnFailureListener { overview.text = "Queue overview unavailable" }
+                    }
+                    .addOnFailureListener { overview.text = "Queue overview unavailable" }
+            }
+            .addOnFailureListener { overview.text = "Queue overview unavailable" }
     }
 
     private fun loadStaff() {
@@ -103,7 +123,7 @@ class AdminStaffActivity : AppCompatActivity() {
                         name = doc.getString("name") ?: "Staff",
                         email = doc.getString("email") ?: "",
                         queueId = doc.getString("queueId") ?: "",
-                        enabled = doc.getBoolean("enabled") ?: true,
+                        enabled = doc.getBoolean("enabled") ?: false,
                         status = doc.getString("status") ?: "ACTIVE"
                     )
                 }
@@ -324,7 +344,18 @@ class AdminStaffActivity : AppCompatActivity() {
             return
         }
 
-        createUniqueInviteCode { inviteCode ->
+        db.collection("staffInvites")
+            .whereEqualTo("email", email.trim().lowercase())
+            .whereEqualTo("status", "INVITED")
+            .limit(1)
+            .get()
+            .addOnSuccessListener { pending ->
+                if (!pending.isEmpty) {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                    Toast.makeText(this, "An active invitation already exists for this email.", Toast.LENGTH_LONG).show()
+                    return@addOnSuccessListener
+                }
+                createUniqueInviteCode { inviteCode ->
             val invite = hashMapOf(
                 "name" to name,
                 "email" to email,
@@ -333,7 +364,8 @@ class AdminStaffActivity : AppCompatActivity() {
                 "enabled" to true,
                 "status" to "INVITED",
                 "createdBy" to adminUid,
-                "createdAt" to FieldValue.serverTimestamp()
+                "createdAt" to FieldValue.serverTimestamp(),
+                "expiresAt" to Timestamp(java.util.Date(System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000))
             )
 
             db.collection("staffInvites").document(inviteCode).set(invite)
@@ -346,7 +378,12 @@ class AdminStaffActivity : AppCompatActivity() {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
                     Toast.makeText(this, error.message ?: "Could not create invitation.", Toast.LENGTH_LONG).show()
                 }
-        }
+                }
+            }
+            .addOnFailureListener { error ->
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                Toast.makeText(this, error.message ?: "Could not check existing invitations.", Toast.LENGTH_LONG).show()
+            }
     }
 
     private fun createUniqueInviteCode(onReady: (String) -> Unit) {

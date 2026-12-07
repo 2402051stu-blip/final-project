@@ -22,9 +22,13 @@ class DentalQueueActivity : AppCompatActivity() {
     private var currentServingValue = 0L
     private var waitingCount = 0L
     private var serviceTime = 5L
+    private var entrySchemaReady = false
 
     private var myTicketValue = 0L
     private var myTicketStatus: String? = null
+    private var peopleAheadCount: Long? = null
+    private var myTicketSnapshot: DocumentSnapshot? = null
+    private var waitingEntryDocs: List<DocumentSnapshot> = emptyList()
 
     private lateinit var tvServiceName: TextView
     private lateinit var tvCurrentToken: TextView
@@ -87,6 +91,8 @@ class DentalQueueActivity : AppCompatActivity() {
 
                 serviceTime =
                     snapshot.getLong("estimatedServiceTime") ?: 5L
+                entrySchemaReady = snapshot.getLong("entrySchemaVersion") == 1L
+                if (entrySchemaReady) updateWaitingEntryState()
 
                 tvCurrentToken.text =
                     if (currentServingValue > 0L) {
@@ -100,21 +106,35 @@ class DentalQueueActivity : AppCompatActivity() {
     }
 
     private fun listenToDentalWaiting() {
-        waitingListener = db.collection("tickets")
+        waitingListener = db.collection("queueEntries")
             .whereEqualTo("queueId", "DENTAL_CLINIC")
             .whereEqualTo("status", "WAITING")
             .addSnapshotListener { snapshot, error ->
 
-                if (error != null) {
-                    tvPeopleWaiting.text = "0"
+                waitingEntryDocs = snapshot?.documents.orEmpty()
+
+                if (error != null || !entrySchemaReady) {
+                    waitingCount = -1L
+                    tvPeopleWaiting.text = "--"
+                    updateEstimatedWait()
                     return@addSnapshotListener
                 }
 
-                waitingCount = snapshot?.size()?.toLong() ?: 0L
-                tvPeopleWaiting.text = waitingCount.toString()
+                updateWaitingEntryState()
 
                 updateEstimatedWait()
             }
+    }
+
+    private fun updateWaitingEntryState() {
+        waitingCount = waitingEntryDocs.size.toLong()
+        tvPeopleWaiting.text = waitingCount.toString()
+        peopleAheadCount = if (myTicketValue > 0L) {
+            waitingEntryDocs.count {
+                (it.getLong("tokenNumberValue") ?: Long.MAX_VALUE) < myTicketValue
+            }.toLong()
+        } else null
+        myTicketSnapshot?.let(::updateMyTicket)
     }
 
     private fun listenToMyDentalTicket() {
@@ -140,6 +160,8 @@ class DentalQueueActivity : AppCompatActivity() {
                 if (ticket == null) {
                     myTicketValue = 0L
                     myTicketStatus = null
+                    myTicketSnapshot = null
+                    peopleAheadCount = null
 
                     btnJoinQueue.isEnabled = true
                     btnJoinQueue.text = "Join Queue"
@@ -160,6 +182,7 @@ class DentalQueueActivity : AppCompatActivity() {
     }
 
     private fun updateMyTicket(ticket: DocumentSnapshot) {
+        myTicketSnapshot = ticket
         myTicketValue =
             ticket.getLong("tokenNumberValue") ?: 0L
 
@@ -181,7 +204,7 @@ class DentalQueueActivity : AppCompatActivity() {
                 tvResult.text =
                     "Your Token: $token\n" +
                     "Status: WAITING\n" +
-                    "People ahead: $ahead"
+                    "People ahead: ${ahead?.toString() ?: "--"}"
             }
 
             "CALLED" -> {
@@ -208,27 +231,23 @@ class DentalQueueActivity : AppCompatActivity() {
         updateEstimatedWait()
     }
 
-    private fun calculatePeopleAhead(): Long {
-        return if (
-            myTicketValue > 0L &&
-            currentServingValue > 0L &&
-            myTicketValue > currentServingValue
-        ) {
-            (myTicketValue - currentServingValue - 1L)
-                .coerceAtLeast(0L)
-        } else if (myTicketStatus == "WAITING") {
-            (waitingCount - 1L).coerceAtLeast(0L)
-        } else {
-            0L
-        }
+    private fun calculatePeopleAhead(): Long? = when {
+        myTicketStatus != "WAITING" -> 0L
+        !entrySchemaReady -> null
+        else -> peopleAheadCount
     }
 
     private fun updateEstimatedWait() {
+        val peopleAhead = calculatePeopleAhead()
+        if (myTicketStatus == "WAITING" && peopleAhead == null) {
+            tvEstimatedWait.text = "Position unavailable until queue data is reconciled"
+            return
+        }
         val estimatedMinutes = if (
             myTicketStatus == "WAITING" &&
             myTicketValue > 0L
         ) {
-            calculatePeopleAhead() * serviceTime
+            (peopleAhead ?: 0L) * serviceTime
         } else {
             waitingCount * serviceTime
         }
@@ -237,121 +256,52 @@ class DentalQueueActivity : AppCompatActivity() {
             "Estimated wait: $estimatedMinutes minutes"
     }
 
-    private fun joinDentalQueue() {
-        val currentUser = auth.currentUser
-
-        if (currentUser == null) {
-            tvResult.text =
-                "You are not logged in.\nPlease login again."
+private fun joinDentalQueue() {
+        val userId = auth.currentUser?.uid
+        if (userId == null) {
+            tvResult.text = "Please sign in again to join a queue."
+            btnJoinQueue.isEnabled = true
+            btnJoinQueue.text = "Join Queue"
             return
         }
-
         btnJoinQueue.isEnabled = false
         btnJoinQueue.text = "Joining..."
-        tvResult.text = "Generating your token..."
-
-        val userId = currentUser.uid
-        val queueId = "DENTAL_CLINIC"
-        val queueRef =
-            db.collection("queues").document(queueId)
-
+        tvResult.text = "Checking your queue status..."
         db.collection("tickets")
             .whereEqualTo("userId", userId)
-            .whereEqualTo("queueId", queueId)
-            .whereIn(
-                "status",
-                listOf("WAITING", "CALLED", "SERVING")
-            )
+            .whereEqualTo("queueId", "DENTAL_CLINIC")
+            .whereIn("status", QueueJoinRepository.ACTIVE_STATUSES.toList())
             .limit(1)
             .get()
             .addOnSuccessListener { existing ->
-
                 if (!existing.isEmpty) {
-                    val existingTicket = existing.documents.first()
-                    updateMyTicket(existingTicket)
+                    val token = existing.documents.first().getString("tokenNumber") ?: "active"
+                    tvResult.text = "You are already in the Dental Clinic queue.\nYour token: $token"
+                    btnJoinQueue.text = "Already Joined"
                     return@addOnSuccessListener
                 }
-
-                db.runTransaction { transaction ->
-
-                    val queueSnapshot =
-                        transaction.get(queueRef)
-
-                    val currentNumber =
-                        queueSnapshot.getLong("currentNumber")
-                            ?: 0L
-
-                    val nextNumber =
-                        currentNumber + 1L
-
-                    transaction.set(
-                        queueRef,
-                        hashMapOf(
-                            "service" to "Dental Clinic",
-                            "currentNumber" to nextNumber,
-                            "estimatedServiceTime" to 5L
-                        ),
-                        SetOptions.merge()
-                    )
-
-                    nextNumber
-
-                }.addOnSuccessListener { number ->
-
-                    val tokenNumber =
-                        "D${String.format("%02d", number)}"
-
-                    val ticket =
-                        hashMapOf(
-                            "userId" to userId,
-                            "service" to "Dental Clinic",
-                            "queueId" to queueId,
-                            "tokenNumber" to tokenNumber,
-                            "tokenNumberValue" to number,
-                            "status" to "WAITING",
-                            "joinedAt" to System.currentTimeMillis()
-                        )
-
-                    db.collection("tickets")
-                        .add(ticket)
-                        .addOnSuccessListener {
-
-                            btnJoinQueue.isEnabled = false
+                tvResult.text = "Generating your token..."
+                QueueJoinRepository(db).join(userId, "DENTAL_CLINIC")
+                    .addOnSuccessListener { outcome ->
+                        if (outcome.alreadyActive) {
+                            tvResult.text = "You are already in the Dental Clinic queue.\nYour token: ${outcome.tokenNumber ?: "active"}"
+                            btnJoinQueue.text = "Already Joined"
+                        } else {
+                            tvResult.text = "Queue joined successfully!\n\nYour Token\n${outcome.tokenNumber ?: "--"}\nOpen My Queue to track your place."
                             btnJoinQueue.text = "Queue Joined"
-
-                            tvResult.text =
-                                "Queue joined successfully!\n\n" +
-                                "Your Token\n$tokenNumber\n\n" +
-                                "Live updates are enabled."
                         }
-                        .addOnFailureListener { error ->
-
-                            btnJoinQueue.isEnabled = true
-                            btnJoinQueue.text = "Join Queue"
-
-                            tvResult.text =
-                                "Ticket could not be saved.\n\n" +
-                                "Error: ${error.message}"
-                        }
-
-                }.addOnFailureListener { error ->
-
-                    btnJoinQueue.isEnabled = true
-                    btnJoinQueue.text = "Join Queue"
-
-                    tvResult.text =
-                        "Could not generate token.\n\n" +
-                        "Error: ${error.message}"
-                }
+                        btnJoinQueue.isEnabled = false
+                    }
+                    .addOnFailureListener { error ->
+                        tvResult.text = error.message ?: "Could not join the queue. Please try again."
+                        btnJoinQueue.isEnabled = true
+                        btnJoinQueue.text = "Join Queue"
+                    }
             }
             .addOnFailureListener { error ->
-
+                tvResult.text = error.message ?: "Could not check your queue status. Please try again."
                 btnJoinQueue.isEnabled = true
                 btnJoinQueue.text = "Join Queue"
-
-                tvResult.text =
-                    "Could not check your queue status.\n\n" +
-                    "Error: ${error.message}"
             }
     }
 
@@ -362,3 +312,8 @@ class DentalQueueActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+
+
+
+
+

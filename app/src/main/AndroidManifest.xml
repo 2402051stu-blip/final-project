@@ -60,6 +60,11 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".QueueHistoryActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Staff Login -->
         <activity
             android:name=".StaffLoginActivity"

@@ -61,7 +61,7 @@ class AdminLoginActivity : AppCompatActivity() {
                     db.collection("admins").document(uid).get()
                         .addOnSuccessListener { document ->
                             val isAdmin = document.exists() &&
-                                    (document.getBoolean("enabled") ?: true) &&
+                                    (document.getBoolean("enabled") ?: false) &&
                                     document.getString("role")?.lowercase() == "admin"
 
                             if (!isAdmin) {

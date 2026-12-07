@@ -6,241 +6,166 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 
 class QueueActivity : AppCompatActivity() {
-
     private lateinit var auth: FirebaseAuth
     private lateinit var db: FirebaseFirestore
+    private lateinit var queueId: String
+    private lateinit var tvCurrentToken: TextView
+    private lateinit var tvPeopleWaiting: TextView
+    private lateinit var tvEstimatedWait: TextView
+    private lateinit var tvResult: TextView
+    private lateinit var btnJoinQueue: Button
+    private var queueListener: ListenerRegistration? = null
+    private var waitingListener: ListenerRegistration? = null
+    private var serviceTime = 5L
+    private var entrySchemaReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         setContentView(R.layout.activity_queue)
 
-        // Initialize Firebase
         auth = FirebaseAuth.getInstance()
         db = FirebaseFirestore.getInstance()
+        val service = intent.getStringExtra("SERVICE_NAME") ?: "Restaurant"
+        queueId = queueIdFor(service)
 
-        // Get selected service
-        val serviceName =
-            intent.getStringExtra("SERVICE_NAME") ?: "Restaurant"
+        findViewById<TextView>(R.id.tvServiceName).text = service
+        tvCurrentToken = findViewById(R.id.tvCurrentToken)
+        tvPeopleWaiting = findViewById(R.id.tvPeopleWaiting)
+        tvEstimatedWait = findViewById(R.id.tvEstimatedWait)
+        tvResult = findViewById(R.id.tvResult)
+        btnJoinQueue = findViewById(R.id.btnJoinQueue)
 
-        // Find views
-        val tvServiceName =
-            findViewById<TextView>(R.id.tvServiceName)
-
-        val tvCurrentToken =
-            findViewById<TextView>(R.id.tvCurrentToken)
-
-        val tvPeopleWaiting =
-            findViewById<TextView>(R.id.tvPeopleWaiting)
-
-        val tvEstimatedWait =
-            findViewById<TextView>(R.id.tvEstimatedWait)
-
-        val tvResult =
-            findViewById<TextView>(R.id.tvResult)
-
-        val btnJoinQueue =
-            findViewById<Button>(R.id.btnJoinQueue)
-
-        // Display service name
-        tvServiceName.text = serviceName
-
-        // Temporary values
-        tvCurrentToken.text = "00"
+        tvCurrentToken.text = prefixFor(queueId) + "00"
         tvPeopleWaiting.text = "0"
         tvEstimatedWait.text = "Estimated wait: 0 minutes"
-
-        // Join queue
-        btnJoinQueue.setOnClickListener {
-
-            btnJoinQueue.isEnabled = false
-            btnJoinQueue.text = "Joining..."
-
-            tvResult.text = "Generating your token..."
-
-            joinQueue(
-                serviceName,
-                tvResult,
-                btnJoinQueue
-            )
-        }
+        btnJoinQueue.setOnClickListener { joinQueue() }
     }
 
-    private fun joinQueue(
-        serviceName: String,
-        resultText: TextView,
-        button: Button
-    ) {
+    override fun onStart() {
+        super.onStart()
+        if (!::queueId.isInitialized) return
 
-        // Check logged-in user
-        val currentUser = auth.currentUser
+        queueListener = db.collection("queues").document(queueId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    tvEstimatedWait.text = "Live queue status unavailable"
+                    return@addSnapshotListener
+                }
+                val serving = snapshot?.getLong("currentlyServing") ?: 0L
+                serviceTime = snapshot?.getLong("estimatedServiceTime") ?: 5L
+                entrySchemaReady = snapshot?.getLong("entrySchemaVersion") == 1L
+                if (!entrySchemaReady) {
+                    tvPeopleWaiting.text = "--"
+                    tvEstimatedWait.text = "Position unavailable until queue data is reconciled"
+                }
+                tvCurrentToken.text = if (serving > 0L) {
+                    prefixFor(queueId) + String.format("%02d", serving)
+                } else {
+                    prefixFor(queueId) + "00"
+                }
+                updateEstimate()
+            }
 
-        if (currentUser == null) {
+        waitingListener = db.collection("queueEntries")
+            .whereEqualTo("queueId", queueId)
+            .whereEqualTo("status", "WAITING")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    tvPeopleWaiting.text = "--"
+                    tvEstimatedWait.text = "Wait estimate unavailable"
+                    return@addSnapshotListener
+                }
+                if (!entrySchemaReady) {
+                    tvPeopleWaiting.text = "--"
+                    tvEstimatedWait.text = "Position unavailable until queue data is reconciled"
+                    return@addSnapshotListener
+                }
+                tvPeopleWaiting.text = (snapshot?.size() ?: 0).toString()
+                updateEstimate()
+            }
+    }
 
-            resultText.text =
-                "You are not logged in.\nPlease login again."
+    override fun onStop() {
+        queueListener?.remove()
+        waitingListener?.remove()
+        queueListener = null
+        waitingListener = null
+        super.onStop()
+    }
 
-            button.isEnabled = true
-            button.text = "Join Queue"
+    private fun updateEstimate() {
+        val count = tvPeopleWaiting.text.toString().toLongOrNull() ?: return
+        tvEstimatedWait.text = "Estimated wait: " + (count * serviceTime) + " minutes"
+    }
 
+    private fun joinQueue() {
+        val userId = auth.currentUser?.uid
+        if (userId == null) {
+            tvResult.text = "Please sign in again to join a queue."
             return
         }
 
-        val userId = currentUser.uid
+        btnJoinQueue.isEnabled = false
+        btnJoinQueue.text = "Joining..."
+        tvResult.text = "Checking your queue status..."
 
-        // Get queue document ID
-        val queueId = getQueueId(serviceName)
-
-        // Get token prefix
-        val prefix = getTokenPrefix(serviceName)
-
-        val queueRef =
-            db.collection("queues").document(queueId)
-
-        db.runTransaction { transaction ->
-
-            val snapshot = transaction.get(queueRef)
-
-            val currentNumber =
-                if (snapshot.exists()) {
-                    snapshot.getLong("currentNumber") ?: 0L
-                } else {
-                    0L
+        db.collection("tickets")
+            .whereEqualTo("userId", userId)
+            .whereEqualTo("queueId", queueId)
+            .whereIn("status", QueueJoinRepository.ACTIVE_STATUSES.toList())
+            .limit(1)
+            .get()
+            .addOnSuccessListener { existing ->
+                if (!existing.isEmpty) {
+                    val token = existing.documents.first().getString("tokenNumber") ?: "active"
+                    tvResult.text = "You already have an active ticket: " + token
+                    btnJoinQueue.text = "Already Joined"
+                    return@addOnSuccessListener
                 }
-
-            val nextNumber = currentNumber + 1
-
-            // Create or update queue counter
-            transaction.set(
-                queueRef,
-                hashMapOf(
-                    "service" to serviceName,
-                    "currentNumber" to nextNumber
-                )
-            )
-
-            nextNumber
-
-        }.addOnSuccessListener { number ->
-
-            val tokenNumber =
-                "$prefix${String.format("%02d", number)}"
-
-            val ticket = hashMapOf(
-                "userId" to userId,
-                "service" to serviceName,
-                "queueId" to queueId,
-                "tokenNumber" to tokenNumber,
-                "tokenNumberValue" to number,
-                "status" to "WAITING",
-                "joinedAt" to System.currentTimeMillis()
-            )
-
-            db.collection("tickets")
-                .add(ticket)
-                .addOnSuccessListener {
-
-                    resultText.text =
-                        "Queue joined successfully!\n\n" +
-                                "Your Token\n" +
-                                "$tokenNumber"
-
-                    button.text = "Queue Joined"
-                    button.isEnabled = false
-
-                    // Update queue information
-                    updateQueueInformation(
-                        serviceName,
-                        number,
-                        tvCurrentTokenId = R.id.tvCurrentToken,
-                        tvPeopleWaitingId = R.id.tvPeopleWaiting,
-                        tvEstimatedWaitId = R.id.tvEstimatedWait
-                    )
-                }
-                .addOnFailureListener { error ->
-
-                    resultText.text =
-                        "Ticket could not be saved.\n\n" +
-                                "Error: ${error.message}"
-
-                    button.isEnabled = true
-                    button.text = "Join Queue"
-                }
-
-        }.addOnFailureListener { error ->
-
-            resultText.text =
-                "Could not generate token.\n\n" +
-                        "Error: ${error.message}"
-
-            button.isEnabled = true
-            button.text = "Join Queue"
-        }
+                tvResult.text = "Generating your token..."
+                QueueJoinRepository(db).join(userId, queueId)
+                    .addOnSuccessListener { outcome ->
+                        if (outcome.alreadyActive) {
+                            tvResult.text = "You already have an active ticket: " +
+                                (outcome.tokenNumber ?: "active")
+                            btnJoinQueue.text = "Already Joined"
+                        } else {
+                            tvResult.text = "Queue joined successfully!\n\nYour Token\n" +
+                                (outcome.tokenNumber ?: "--")
+                            btnJoinQueue.text = "Queue Joined"
+                        }
+                    }
+                    .addOnFailureListener {
+                        tvResult.text = "Could not join the queue. Please try again."
+                        btnJoinQueue.isEnabled = true
+                        btnJoinQueue.text = "Join Queue"
+                    }
+            }
+            .addOnFailureListener {
+                tvResult.text = "Could not check your queue status. Please try again."
+                btnJoinQueue.isEnabled = true
+                btnJoinQueue.text = "Join Queue"
+            }
     }
 
-    private fun updateQueueInformation(
-        serviceName: String,
-        currentNumber: Long,
-        tvCurrentTokenId: Int,
-        tvPeopleWaitingId: Int,
-        tvEstimatedWaitId: Int
-    ) {
-
-        val tvCurrentToken =
-            findViewById<TextView>(tvCurrentTokenId)
-
-        val tvPeopleWaiting =
-            findViewById<TextView>(tvPeopleWaitingId)
-
-        val tvEstimatedWait =
-            findViewById<TextView>(tvEstimatedWaitId)
-
-        val prefix = getTokenPrefix(serviceName)
-
-        tvCurrentToken.text =
-            "$prefix${String.format("%02d", currentNumber)}"
-
-        tvPeopleWaiting.text = "0"
-
-        tvEstimatedWait.text =
-            "Estimated wait: 0 minutes"
+    private fun queueIdFor(service: String): String = when (service) {
+        "Restaurant" -> "RESTAURANT"
+        "Beauty Parlor" -> "BEAUTY_PARLOR"
+        "Dental Clinic" -> "DENTAL_CLINIC"
+        "Supermarket" -> "SUPERMARKET"
+        "Airport" -> "AIRPORT"
+        else -> "RESTAURANT"
     }
 
-    private fun getQueueId(serviceName: String): String {
-
-        return when (serviceName) {
-
-            "Restaurant" -> "RESTAURANT"
-
-            "Beauty Parlor" -> "BEAUTY_PARLOR"
-
-            "Dental Clinic" -> "DENTAL_CLINIC"
-
-            "Supermarket" -> "SUPERMARKET"
-
-            "Airport" -> "AIRPORT"
-
-            else -> "GENERAL"
-        }
-    }
-
-    private fun getTokenPrefix(serviceName: String): String {
-
-        return when (serviceName) {
-
-            "Restaurant" -> "R"
-
-            "Beauty Parlor" -> "B"
-
-            "Dental Clinic" -> "D"
-
-            "Supermarket" -> "S"
-
-            "Airport" -> "A"
-
-            else -> "Q"
-        }
+    private fun prefixFor(queue: String): String = when (queue) {
+        "RESTAURANT" -> "R"
+        "BEAUTY_PARLOR" -> "B"
+        "DENTAL_CLINIC" -> "D"
+        "SUPERMARKET" -> "S"
+        "AIRPORT" -> "A"
+        else -> "Q"
     }
 }

@@ -1,87 +1,287 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    function signedIn() {
-      return request.auth != null;
+    function signedIn() { return request.auth != null; }
+    function isQueue(queueId) {
+      return queueId in ['RESTAURANT', 'BEAUTY_PARLOR', 'DENTAL_CLINIC', 'SUPERMARKET', 'AIRPORT'];
     }
-
-    function isAdmin() {
+    function adminRecord() {
       return signedIn()
         && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
         && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
-        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.enabled != false;
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.enabled == true;
+    }
+    function staffFor(queueId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+        && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.role == 'staff'
+        && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.enabled == true
+        && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.status == 'ACTIVE'
+        && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.queueId == queueId;
+    }
+    function activeStatus(status) { return status in ['WAITING', 'CALLED', 'SERVING']; }
+    function terminalStatus(status) { return status in ['COMPLETED', 'CANCELLED', 'SKIPPED']; }
+    function ownsMembershipPath(membershipId) {
+      return signedIn() && (
+        membershipId == request.auth.uid + '_RESTAURANT'
+        || membershipId == request.auth.uid + '_BEAUTY_PARLOR'
+        || membershipId == request.auth.uid + '_DENTAL_CLINIC'
+        || membershipId == request.auth.uid + '_SUPERMARKET'
+        || membershipId == request.auth.uid + '_AIRPORT'
+      );
+    }
+    function assignedMembershipPath(membershipId) {
+      return (membershipId.matches('.*_RESTAURANT$') && staffFor('RESTAURANT'))
+        || (membershipId.matches('.*_BEAUTY_PARLOR$') && staffFor('BEAUTY_PARLOR'))
+        || (membershipId.matches('.*_DENTAL_CLINIC$') && staffFor('DENTAL_CLINIC'))
+        || (membershipId.matches('.*_SUPERMARKET$') && staffFor('SUPERMARKET'))
+        || (membershipId.matches('.*_AIRPORT$') && staffFor('AIRPORT'));
     }
 
-    function isOwnStaff(staffUid) {
-      return signedIn() && request.auth.uid == staffUid;
+    function joinArtifacts(queueId) {
+      let membershipPath = /databases/$(database)/documents/queueMemberships/$(request.auth.uid + '_' + queueId);
+      let membership = getAfter(membershipPath).data;
+      let ticketPath = /databases/$(database)/documents/tickets/$(membership.ticketId);
+      let ticket = getAfter(ticketPath).data;
+      let entry = getAfter(/databases/$(database)/documents/queueEntries/$(membership.ticketId)).data;
+      return membership.userId == request.auth.uid
+        && membership.queueId == queueId
+        && ticket.userId == request.auth.uid
+        && ticket.queueId == queueId
+        && ticket.status == 'WAITING'
+        && ticket.tokenNumberValue is int
+        && membership.ticketId is string
+        && entry.queueId == queueId
+        && entry.tokenNumberValue == ticket.tokenNumberValue
+        && entry.status == 'WAITING';
     }
-
+    function validJoinTicket(ticketId, data) {
+      let membershipPath = /databases/$(database)/documents/queueMemberships/$(request.auth.uid + '_' + data.queueId);
+      let membership = getAfter(membershipPath).data;
+      let entry = getAfter(/databases/$(database)/documents/queueEntries/$(ticketId)).data;
+      let queue = getAfter(/databases/$(database)/documents/queues/$(data.queueId)).data;
+      return isQueue(data.queueId)
+        && queue.entrySchemaVersion == 1
+        && data.userId == request.auth.uid
+        && data.status == 'WAITING'
+        && data.tokenNumberValue is int
+        && membership.userId == request.auth.uid
+        && membership.queueId == data.queueId
+        && membership.ticketId == ticketId
+        && entry.queueId == data.queueId
+        && entry.tokenNumberValue == data.tokenNumberValue
+        && entry.status == 'WAITING'
+        && queue.currentNumber == data.tokenNumberValue;
+    }
+    function ownerCancellation() {
+      return signedIn()
+        && resource.data.userId == request.auth.uid
+        && resource.data.status == 'WAITING'
+        && request.resource.data.status == 'CANCELLED'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'updatedAt']);
+    }
+    function staffTransition() {
+      let from = resource.data.status;
+      let to = request.resource.data.status;
+      let allowed = (from == 'WAITING' && to == 'SERVING') ||
+        (from == 'SERVING' && to in ['COMPLETED', 'SKIPPED']);
+      return staffFor(resource.data.queueId)
+        && request.resource.data.queueId == resource.data.queueId
+        && allowed
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+          to == 'SERVING' ? ['status', 'calledAt', 'updatedAt'] :
+            ['status', 'completedAt', 'skippedAt', 'updatedAt']
+        );
+    }
+    function staffQueueTransition(queueId) {
+      let startsServing = (resource.data.get('currentlyServing', 0) == 0)
+        && (request.resource.data.get('currentlyServing', 0) > 0)
+        && request.resource.data.currentTicketId is string;
+      let endsServing = (resource.data.get('currentlyServing', 0) > 0)
+        && request.resource.data.get('currentlyServing', 0) == 0
+        && request.resource.data.lastFinishedTicketId is string
+        && !('currentTicketId' in request.resource.data);
+      let ticketId = startsServing ? request.resource.data.currentTicketId : request.resource.data.lastFinishedTicketId;
+      let ticket = getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data;
+      return staffFor(queueId)
+        && (
+          (startsServing && ticket.queueId == queueId && ticket.status == 'SERVING'
+            && ticket.tokenNumberValue == request.resource.data.currentlyServing
+            && (resource.data.get('entrySchemaVersion', 0) == 1
+              ? request.resource.data.waitingCount == (resource.data.get('waitingCount', 0) > 0
+                ? resource.data.get('waitingCount', 0) - 1 : 0)
+              : request.resource.data.get('waitingCount', 0) == resource.data.get('waitingCount', 0))
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['currentlyServing', 'currentTicketId', 'waitingCount']))
+          || (endsServing && ticket.queueId == queueId && ticket.status in ['COMPLETED', 'SKIPPED']
+            && ticket.tokenNumberValue == resource.data.currentlyServing
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['currentlyServing', 'currentTicketId', 'lastFinishedTicketId']))
+        );
+    }
+    function customerCancellation(queueId) {
+      let ticketId = request.resource.data.lastCancelledTicketId;
+      let ticket = getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data;
+      let oldWaiting = resource.data.get('waitingCount', 0);
+      return signedIn() && isQueue(queueId)
+        && ticketId is string
+        && ticket.userId == request.auth.uid
+        && ticket.queueId == queueId
+        && ticket.status == 'CANCELLED'
+        && resource.data.get('currentlyServing', 0) == request.resource.data.get('currentlyServing', 0)
+        && (resource.data.get('entrySchemaVersion', 0) == 1
+          ? request.resource.data.waitingCount == (oldWaiting > 0 ? oldWaiting - 1 : 0)
+          : request.resource.data.get('waitingCount', 0) == oldWaiting)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(resource.data.get('entrySchemaVersion', 0) == 1
+            ? ['waitingCount', 'lastCancelledTicketId'] : ['lastCancelledTicketId']);
+    }
+    function queueJoinUpdate(queueId) {
+      return signedIn() && isQueue(queueId) && resource.data.entrySchemaVersion == 1 && joinArtifacts(queueId)
+        && request.resource.data.currentNumber == resource.data.get('currentNumber', 0) + 1
+        && request.resource.data.waitingCount == resource.data.get('waitingCount', 0) + 1
+        && request.resource.data.currentlyServing == resource.data.get('currentlyServing', 0)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['service', 'currentNumber', 'waitingCount', 'estimatedServiceTime']);
+    }
     match /admins/{uid} {
-      allow read: if isAdmin() || isOwnStaff(uid);
+      allow get: if signedIn() && (request.auth.uid == uid || adminRecord());
+      allow list: if adminRecord();
       allow write: if false;
     }
 
-    // Invitation documents are addressed by their 6-digit invitation code.
-    // They contain only the information needed to verify an invitation.
-    match /staffInvites/{code} {
-      allow read: if true;
+    match /users/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || adminRecord());
+      allow list: if adminRecord();
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.userId == uid
+        && request.resource.data.role == 'customer';
+      allow update: if signedIn() && request.auth.uid == uid
+        && resource.data.userId == uid
+        && request.resource.data.userId == uid
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
 
-      allow create: if isAdmin()
+    match /staffInvites/{code} {
+      allow get: if adminRecord() || (
+        signedIn()
+        && resource.data.email == request.auth.token.email
+        && resource.data.status == 'INVITED'
+        && resource.data.enabled == true
+        && (!('expiresAt' in resource.data) || resource.data.expiresAt > request.time)
+      );
+      allow list: if adminRecord();
+      allow create: if adminRecord()
         && request.resource.data.role == 'staff'
         && request.resource.data.status == 'INVITED'
         && request.resource.data.enabled == true
-        && request.resource.data.createdBy == request.auth.uid;
-
-      allow update: if isAdmin()
-        || (
-          signedIn()
-          && resource.data.status == 'INVITED'
-          && resource.data.email == request.auth.token.email
-          && request.resource.data.status == 'CLAIMED'
-          && request.resource.data.claimedBy == request.auth.uid
-        );
-
-      allow delete: if isAdmin();
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.email is string
+        && isQueue(request.resource.data.queueId)
+        && request.resource.data.expiresAt > request.time;
+      allow update: if adminRecord() || (
+        signedIn()
+        && resource.data.status == 'INVITED'
+        && resource.data.enabled == true
+        && resource.data.email == request.auth.token.email
+        && (!('expiresAt' in resource.data) || resource.data.expiresAt > request.time)
+        && request.resource.data.status == 'CLAIMED'
+        && request.resource.data.claimedBy == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'claimedBy', 'claimedAt'])
+      );
+      allow delete: if adminRecord();
     }
 
-    match /staff/{staffUid} {
-      allow read: if isAdmin() || isOwnStaff(staffUid);
-
-      allow create: if signedIn()
-        && request.auth.uid == staffUid
-        && request.resource.data.uid == request.auth.uid
+    match /staff/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || adminRecord());
+      allow list: if adminRecord();
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.uid == uid
         && request.resource.data.role == 'staff'
         && request.resource.data.enabled == true
-        && request.resource.data.email == request.auth.token.email
         && request.resource.data.status == 'ACTIVE'
-        && request.resource.data.inviteCode is string
+        && request.resource.data.email == request.auth.token.email
+        && isQueue(request.resource.data.queueId)
         && exists(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteCode))
         && get(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteCode)).data.email == request.auth.token.email
         && get(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteCode)).data.status == 'INVITED'
-        && get(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteCode)).data.enabled == true;
-
-      allow update: if isAdmin()
-        || (
-          isOwnStaff(staffUid)
-          && resource.data.uid == request.auth.uid
-          && request.resource.data.uid == request.auth.uid
-          && request.resource.data.role == 'staff'
-        );
-
-      allow delete: if isAdmin();
+        && get(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteCode)).data.enabled == true
+        && get(/databases/$(database)/documents/staffInvites/$(request.resource.data.inviteCode)).data.expiresAt > request.time;
+      allow update: if adminRecord();
+      allow delete: if adminRecord();
     }
 
     match /queues/{queueId} {
-      allow read, write: if signedIn();
+      allow read: if signedIn();
+      // Queue docs and the migration marker are provisioned only after reconciliation.
+      allow create: if false;
+      allow update: if queueJoinUpdate(queueId) || staffQueueTransition(queueId) || customerCancellation(queueId);
+      allow delete: if false;
     }
 
     match /tickets/{ticketId} {
-      allow read, write: if signedIn();
+      allow get, list: if adminRecord()
+        || (signedIn() && resource.data.userId == request.auth.uid)
+        || staffFor(resource.data.queueId);
+      allow create: if signedIn() && validJoinTicket(ticketId, request.resource.data);
+      allow update: if ownerCancellation() || staffTransition();
+      allow delete: if false;
     }
 
-    match /users/{uid} {
-      allow read, write: if isOwnStaff(uid);
+    match /queueMemberships/{membershipId} {
+      allow read: if adminRecord()
+        || (ownsMembershipPath(membershipId))
+        || assignedMembershipPath(membershipId)
+        || (signedIn() && resource.data.userId == request.auth.uid)
+        || staffFor(resource.data.queueId);
+      allow create: if signedIn()
+        && membershipId == request.auth.uid + '_' + request.resource.data.queueId
+        && request.resource.data.userId == request.auth.uid
+        && isQueue(request.resource.data.queueId)
+        && request.resource.data.keys().hasOnly(['userId', 'queueId', 'ticketId', 'createdAt'])
+        && getAfter(/databases/$(database)/documents/tickets/$(request.resource.data.ticketId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/tickets/$(request.resource.data.ticketId)).data.queueId == request.resource.data.queueId;
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && membershipId == request.auth.uid + '_' + request.resource.data.queueId
+        && (!exists(/databases/$(database)/documents/tickets/$(resource.data.ticketId))
+          || get(/databases/$(database)/documents/tickets/$(resource.data.ticketId)).data.status in ['COMPLETED', 'CANCELLED', 'SKIPPED'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ticketId', 'createdAt'])
+        && getAfter(/databases/$(database)/documents/tickets/$(request.resource.data.ticketId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/tickets/$(request.resource.data.ticketId)).data.status == 'WAITING';
+      allow delete: if signedIn()
+        && resource.data.ticketId is string
+        && (
+          (resource.data.userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/tickets/$(resource.data.ticketId)).data.status == 'CANCELLED')
+          || (staffFor(resource.data.queueId)
+            && getAfter(/databases/$(database)/documents/tickets/$(resource.data.ticketId)).data.status in ['COMPLETED', 'SKIPPED'])
+        );
+    }
+
+    match /queueEntries/{ticketId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data.queueId == request.resource.data.queueId
+        && getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data.status == 'WAITING'
+        && getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data.tokenNumberValue == request.resource.data.tokenNumberValue
+        && request.resource.data.status == 'WAITING'
+        && request.resource.data.keys().hasOnly(['queueId', 'tokenNumberValue', 'status']);
+      allow update: if signedIn()
+        && getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data.queueId == resource.data.queueId
+        && getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data.status == request.resource.data.status
+        && (
+          (getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data.userId == request.auth.uid
+            && resource.data.status == 'WAITING' && request.resource.data.status == 'CANCELLED'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+          || (staffFor(resource.data.queueId)
+            && ((resource.data.status == 'WAITING' && request.resource.data.status == 'SERVING')
+              || (resource.data.status == 'SERVING' && request.resource.data.status in ['COMPLETED', 'SKIPPED']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+        );
+      allow delete: if false;
     }
   }
 }

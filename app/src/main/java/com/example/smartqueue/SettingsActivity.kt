@@ -9,7 +9,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val prefs = getSharedPreferences("smartqueue_settings", MODE_PRIVATE)
-        val isDarkMode = prefs.getBoolean("dark_mode", false)
+        val isDarkMode = prefs.getBoolean("dark_mode", true)
 
         AppCompatDelegate.setDefaultNightMode(
             if (isDarkMode) {
